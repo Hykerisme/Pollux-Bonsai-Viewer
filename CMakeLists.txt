@@ -40,16 +40,21 @@ target_link_libraries(pollux_bonsai_viewer PRIVATE
 
 if (MINGW)
     target_compile_options(pollux_bonsai_viewer PRIVATE -Wall -Wextra -Wno-unused-parameter -O2)
-    # Link static libgcc/libstdc++ so runtime only needs SDL3/SDL3_ttf/yaml-cpp DLLs
-    target_link_options(pollux_bonsai_viewer PRIVATE -static-libgcc -static-libstdc++)
 endif()
 
 # Hide console terminal window on Windows GUI launch
 set_target_properties(pollux_bonsai_viewer PROPERTIES WIN32_EXECUTABLE TRUE)
+
+if (MINGW)
+    get_filename_component(MINGW_RUNTIME_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+endif()
 
 # Copy required runtime DLLs next to the built executable (strictly inside workspace build dir)
 add_custom_command(TARGET pollux_bonsai_viewer POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL3_ROOT}/bin/SDL3.dll" "$<TARGET_FILE_DIR:pollux_bonsai_viewer>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL3_TTF_ROOT}/bin/SDL3_ttf.dll" "$<TARGET_FILE_DIR:pollux_bonsai_viewer>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${YAML_CPP_BUILD_DIR}/libyaml-cpp.dll" "$<TARGET_FILE_DIR:pollux_bonsai_viewer>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MINGW_RUNTIME_DIR}/libstdc++-6.dll" "$<TARGET_FILE_DIR:pollux_bonsai_viewer>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MINGW_RUNTIME_DIR}/libgcc_s_seh-1.dll" "$<TARGET_FILE_DIR:pollux_bonsai_viewer>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MINGW_RUNTIME_DIR}/libwinpthread-1.dll" "$<TARGET_FILE_DIR:pollux_bonsai_viewer>"
 )

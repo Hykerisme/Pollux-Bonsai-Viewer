@@ -10,12 +10,19 @@
  "world_scale": 1.0,
  "camera": {
   "default_pitch": 28.0,
-  "default_yaw": 45.0
+  "default_yaw": 45.0,
+  "orbit": [
+   0.375,
+   -0.154,
+   0.685
+  ],
+  "parallax_max_offset": 0.04
  },
  "textures": [
   {
    "id": "PotChecker",
-   "file": "textures/PotChecker.bmp"
+   "file": "textures/PotChecker.bmp",
+   "channel": "color"
   }
  ],
  "primitives": [
@@ -65,6 +72,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -130,6 +140,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -195,6 +208,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -260,6 +276,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -325,6 +344,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -390,6 +412,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -447,6 +472,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -504,6 +532,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -561,6 +592,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -618,6 +652,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -675,6 +712,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -732,6 +772,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -789,6 +832,9 @@
     255
    ],
    "backface_cull": true,
+   "cull": "default",
+   "pixel_cull": true,
+   "render_order": -1,
    "use_lighting": true,
    "draw_border": true,
    "border_color": [
@@ -809,21 +855,36 @@
    "z": 6.317,
    "rx": 24.761,
    "ry": 24.761,
+   "ellipse_axes": [
+    [
+     24.761,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     24.761,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     24.761
+    ]
+   ],
+   "render_order": -1,
    "color": [
     235,
     89,
     82,
     255
    ],
-   "draw_border": true,
    "border_color": [
     20,
     26,
     36,
     255
-   ],
-   "detail_pass": false,
-   "z_bias": 0.0
+   ]
   },
   {
    "id": 15,

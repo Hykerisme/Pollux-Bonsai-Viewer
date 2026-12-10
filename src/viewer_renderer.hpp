@@ -113,10 +113,14 @@ private:
         int active_bit = -1;
         int second_bit = -1;
         std::vector<ProjVert> poly_verts;
+        std::vector<ProjVert> postproc_verts;
         float anchor_sx = 0.0f;
         float anchor_sy = 0.0f;
         float volume_step_sx = 0.0f;
         float volume_step_sy = 0.0f;
+        float ellipse_rx_x = 0.0f, ellipse_rx_y = 0.0f;
+        float ellipse_ry_x = 0.0f, ellipse_ry_y = 0.0f;
+        std::array<std::array<float, 2>, 2> volume_pair_origins{};
     };
 
     void init_circle_lut();
@@ -140,6 +144,7 @@ private:
                                const ViewerPrimitive& prim,
                                const DrawItem& item,
                                const ViewerScene& scene,
+                               const OrthoBasis& basis,
                                bool use_fixed_point,
                                bool force_uv_checker);
 
@@ -150,6 +155,20 @@ private:
                       const DrawItem& item,
                       float scale_factor,
                       bool contour_only);
+
+    void draw_volume_pair(TargetBuf& dst,
+                          const ViewerPrimitive& prim,
+                          const DrawItem& item,
+                          const ViewerImu& imu,
+                          const OrthoBasis& basis,
+                          float scale_factor);
+
+    void draw_postproc_layer(TargetBuf& dst,
+                             const ViewerPrimitive& prim,
+                             const DrawItem& item,
+                             const ViewerScene& scene,
+                             const OrthoBasis& basis,
+                             float scale_factor);
 
     void draw_ellipse(TargetBuf& dst,
                       const ViewerPrimitive& prim,

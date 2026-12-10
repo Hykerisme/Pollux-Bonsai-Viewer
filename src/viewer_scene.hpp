@@ -32,8 +32,18 @@ struct Texture565 {
     std::string id;
     int w = 0;
     int h = 0;
+    bool grayscale = false;
     std::vector<uint16_t> pixels;
+    std::vector<uint8_t> gray_pixels;
     std::string source_info;
+
+    uint8_t sample_gray(float u, float v) const {
+        if (w <= 0 || h <= 0 || gray_pixels.empty()) return 255;
+        float fu = u - std::floor(u), fv = v - std::floor(v);
+        int x = std::min(w - 1, std::max(0, static_cast<int>(fu * w)));
+        int y = std::min(h - 1, std::max(0, static_cast<int>(fv * h)));
+        return gray_pixels[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+    }
 
     uint16_t sample_nearest(float u, float v) const {
         if (w <= 0 || h <= 0 || pixels.empty()) return 0xFFFF;
@@ -64,7 +74,9 @@ struct Texture565 {
 enum class PrimitiveType {
     ConvexPoly,
     Bitmask1Bit,
-    Ellipse
+    Ellipse,
+    VolumePair,
+    PostProcLayer
 };
 
 inline const char* primitive_type_tag(PrimitiveType t) {
@@ -72,6 +84,8 @@ inline const char* primitive_type_tag(PrimitiveType t) {
         case PrimitiveType::ConvexPoly: return "POLY";
         case PrimitiveType::Bitmask1Bit: return "1BIT";
         case PrimitiveType::Ellipse: return "ELLIP";
+        case PrimitiveType::VolumePair: return "VOL2";
+        case PrimitiveType::PostProcLayer: return "POST";
     }
     return "PRIM";
 }
@@ -156,6 +170,14 @@ struct ViewerPrimitive {
     bool has_normal = false;
     float nx = 0.0f, ny = 0.0f, nz = 1.0f;
     bool backface_cull = true;
+    bool pixel_cull = true;
+    int render_order = -1;
+    float parallax_strength = 0.0f;
+    std::string alpha_texture_id;
+    int alpha_texture_index = -1;
+    std::string height_texture_id;
+    int height_texture_index = -1;
+    float parallax_max_offset = 0.04f;
     bool use_lighting = true;
 
     Rgba8 color{200, 200, 200, 255};
@@ -196,6 +218,26 @@ struct ViewerPrimitive {
     // --- Ellipse fields ---
     float rx = 20.0f;
     float ry = 20.0f;
+    bool has_ellipse_axes = false;
+    std::array<std::array<float, 3>, 3> ellipse_axes{};
+
+    int volume_pair_w = 0;
+    int volume_pair_h = 0;
+    float volume_pair_scale = 1.0f;
+    std::array<std::vector<uint8_t>, 2> volume_pair_bits;
+    std::array<Rgba8, 2> volume_pair_colors{};
+    std::array<std::array<float, 3>, 2> volume_pair_origins{};
+    std::array<std::array<float, 3>, 2> volume_pair_normals{};
+    std::array<std::array<float, 3>, 2> volume_pair_u{};
+    std::array<std::array<float, 3>, 2> volume_pair_v{};
+    std::array<float, 2> volume_pair_steps{};
+    float volume_blend_pitch_min = 10.0f;
+    float volume_blend_pitch_max = 60.0f;
+    float volume_deform_strength = 1.0f;
+    int postproc_layers = 1;
+    float postproc_spacing = 0.0f;
+    float postproc_deform_strength = 1.0f;
+    bool postproc_screen = true;
 
     // --- Runtime read-only telemetry (updated per frame by renderer) ---
     bool runtime_culled = false;
@@ -261,6 +303,8 @@ struct ViewerScene {
     float world_scale = 1.0f;
     double default_pitch = 28.0;
     double default_yaw = 45.0;
+    float parallax_max_offset = 0.04f;
+    float postproc_alpha = 1.0f;
 
     std::vector<Texture565> textures;
     std::unordered_map<std::string, int> texture_map;
@@ -279,6 +323,10 @@ struct ViewerScene {
             } else {
                 p.texture_index = -1;
             }
+            auto ai = texture_map.find(p.alpha_texture_id);
+            p.alpha_texture_index = ai == texture_map.end() ? -1 : ai->second;
+            auto hi = texture_map.find(p.height_texture_id);
+            p.height_texture_index = hi == texture_map.end() ? -1 : hi->second;
         }
     }
 

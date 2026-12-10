@@ -221,6 +221,13 @@ void ViewerRenderer::prepare_draw_items(ViewerScene& scene,
             if (idx >= 0 && idx < n_prims) needs_test[static_cast<size_t>(idx)] = 1;
         }
         order = active_cell->draw;
+        for (int i = 0; i < n_prims; ++i) {
+            const auto& p = scene.primitives[static_cast<size_t>(i)];
+            if ((p.type == PrimitiveType::ConvexPoly && !p.backface_cull) ||
+                p.type == PrimitiveType::VolumePair || p.type == PrimitiveType::PostProcLayer) {
+                if (std::find(order.begin(), order.end(), i) == order.end()) order.push_back(i);
+            }
+        }
     } else {
         order.resize(static_cast<size_t>(n_prims));
         for (int i = 0; i < n_prims; ++i) order[static_cast<size_t>(i)] = i;
@@ -315,6 +322,17 @@ void ViewerRenderer::prepare_draw_items(ViewerScene& scene,
                 item.poly_verts[vi] = pv;
             }
             item.depth = depth_sum / static_cast<float>(p.vertices.size()) + p.z_bias;
+            if (p.pixel_cull) {
+                double area = 0.0;
+                for (size_t vi = 0; vi < item.poly_verts.size(); ++vi) {
+                    const auto& a = item.poly_verts[vi];
+                    const auto& b = item.poly_verts[(vi + 1) % item.poly_verts.size()];
+                    area += static_cast<double>(a.sx) * b.sy - static_cast<double>(b.sx) * a.sy;
+                }
+                float full_res_area = static_cast<float>(std::fabs(area) * 0.5) *
+                    (scene.world_scale * scene.world_scale) / (buf_scale * buf_scale);
+                if (full_res_area < 1.0f) item.culled = true;
+            }
         } else if (p.type == PrimitiveType::Bitmask1Bit) {
             float d = 0.0f;
             if (use_fixed_point) {
@@ -360,11 +378,47 @@ void ViewerRenderer::prepare_draw_items(ViewerScene& scene,
                 float s_rz = p.slice_step_x * basis.w.x + p.slice_step_y * basis.w.y + p.slice_step_z * basis.w.z;
                 item.depth += s_rz * 3.5f;
             }
-        } else if (p.type == PrimitiveType::Ellipse) {
+        } else if (p.type == PrimitiveType::Ellipse || p.type == PrimitiveType::PostProcLayer ||
+                   p.type == PrimitiveType::VolumePair) {
             float d = 0.0f;
             basis.project_float(p.pos_x.value, p.pos_y.value, p.pos_z.value, buf_scale, buf_center, buf_center,
                                 item.anchor_sx, item.anchor_sy, d);
             item.depth = d + p.z_bias;
+            if (p.type == PrimitiveType::Ellipse && p.has_ellipse_axes) {
+                for (int axis = 0; axis < 2; ++axis) {
+                    const auto& v = p.ellipse_axes[static_cast<size_t>(axis)];
+                    float x = (v[0] * basis.u.x + v[1] * basis.u.y + v[2] * basis.u.z) * buf_scale;
+                    float y = -(v[0] * basis.v.x + v[1] * basis.v.y + v[2] * basis.v.z) * buf_scale;
+                    if (axis == 0) { item.ellipse_rx_x = x; item.ellipse_rx_y = y; }
+                    else { item.ellipse_ry_x = x; item.ellipse_ry_y = y; }
+                }
+            }
+            if (p.type == PrimitiveType::PostProcLayer) {
+                item.postproc_verts.resize(p.vertices.size());
+                for (size_t vi = 0; vi < p.vertices.size(); ++vi) {
+                    const auto& vertex = p.vertices[vi];
+                    float vertex_depth = 0.0f;
+                    float imu_sx = 0.0f, imu_sy = 0.0f;
+                    basis.project_float(vertex.x.value, vertex.y.value, vertex.z.value, buf_scale, buf_center, buf_center,
+                                        imu_sx, imu_sy, vertex_depth);
+                    const float screen_sx = buf_center + vertex.x.value * buf_scale;
+                    const float screen_sy = buf_center - vertex.z.value * buf_scale;
+                    const float deform = clampf(p.postproc_deform_strength, 0.0f, 1.0f);
+                    item.postproc_verts[vi].sx = screen_sx + (imu_sx - screen_sx) * deform;
+                    item.postproc_verts[vi].sy = screen_sy + (imu_sy - screen_sy) * deform;
+                    item.postproc_verts[vi].u = vertex.u;
+                    item.postproc_verts[vi].v = vertex.v;
+                }
+            }
+            if (p.type == PrimitiveType::VolumePair) {
+                for (int side = 0; side < 2; ++side) {
+                    const auto& origin = p.volume_pair_origins[static_cast<size_t>(side)];
+                    float ox = 0.0f, oy = 0.0f, origin_depth = 0.0f;
+                    basis.project_float(origin[0], origin[1], origin[2], buf_scale, buf_center, buf_center,
+                                        ox, oy, origin_depth);
+                    item.volume_pair_origins[static_cast<size_t>(side)] = {ox, oy};
+                }
+            }
         }
 
         out_items.push_back(std::move(item));
@@ -372,8 +426,15 @@ void ViewerRenderer::prepare_draw_items(ViewerScene& scene,
 
     // Painter's sort: back-to-front (smaller depth drawn first)
     // Skip sorting when using a precomputed view cell with dynamic_sort == false!
-    if (!active_cell || active_cell->dynamic_sort) {
-        std::stable_sort(out_items.begin(), out_items.end(), [](const DrawItem& a, const DrawItem& b) {
+    if (!active_cell || active_cell->dynamic_sort ||
+        std::any_of(scene.primitives.begin(), scene.primitives.end(), [](const auto& p) { return p.render_order >= 0; })) {
+        std::stable_sort(out_items.begin(), out_items.end(), [&](const DrawItem& a, const DrawItem& b) {
+            const auto& pa = scene.primitives[static_cast<size_t>(a.prim_index)];
+            const auto& pb = scene.primitives[static_cast<size_t>(b.prim_index)];
+            const int ga = pa.render_order < 0 ? 0 : 1;
+            const int gb = pb.render_order < 0 ? 0 : 1;
+            if (ga != gb) return ga < gb;
+            if (ga && pa.render_order != pb.render_order) return pa.render_order < pb.render_order;
             if (a.culled != b.culled) return !a.culled && b.culled;
             return a.depth < b.depth;
         });
@@ -386,6 +447,7 @@ void ViewerRenderer::rasterize_convex_poly(TargetBuf& dst,
                                            const ViewerPrimitive& prim,
                                            const DrawItem& item,
                                            const ViewerScene& scene,
+                                           const OrthoBasis& basis,
                                            bool use_fixed_point,
                                            bool force_uv_checker) {
     const int n = static_cast<int>(item.poly_verts.size());
@@ -522,7 +584,14 @@ void ViewerRenderer::rasterize_convex_poly(TargetBuf& dst,
 
         if (!tex) {
             for (int x = x0; x <= x1; ++x) {
-                write_target_pixel(dst, x, y, solid_col, alpha);
+                uint8_t pixel_alpha = alpha;
+                if (prim.alpha_texture_index >= 0 && prim.alpha_texture_index < static_cast<int>(scene.textures.size())) {
+                    float t = (static_cast<float>(x) - xl) / std::max(1e-5f, xr - xl);
+                    float u = ul + (ur - ul) * t, v = vl + (vr - vl) * t;
+                    pixel_alpha = static_cast<uint8_t>(static_cast<unsigned>(alpha) *
+                        scene.textures[static_cast<size_t>(prim.alpha_texture_index)].sample_gray(u, v) / 255u);
+                }
+                write_target_pixel(dst, x, y, solid_col, pixel_alpha);
             }
         } else {
             float span_w = xr - xl;
@@ -539,17 +608,49 @@ void ViewerRenderer::rasterize_convex_poly(TargetBuf& dst,
                 int32_t du_q16 = float_to_q16(dudx);
                 int32_t dv_q16 = float_to_q16(dvdx);
                 for (int x = x0; x <= x1; ++x) {
-                    uint16_t raw = tex->sample_q16(u_q16, v_q16);
+                    float u = static_cast<float>(u_q16) / 65536.0f;
+                    float v = static_cast<float>(v_q16) / 65536.0f;
+                    float su = u, sv = v;
+                    if (prim.parallax_strength != 0.0f && prim.height_texture_index >= 0 &&
+                        prim.height_texture_index < static_cast<int>(scene.textures.size())) {
+                        const auto& height = scene.textures[static_cast<size_t>(prim.height_texture_index)];
+                        float h = static_cast<float>(height.sample_gray(su, sv)) / 255.0f - 0.5f;
+                        float shift = clampf(prim.parallax_strength * h / std::max(0.25f, std::fabs(basis.w.y) + 0.25f),
+                                             -prim.parallax_max_offset, prim.parallax_max_offset);
+                        su += shift * (basis.w.x - basis.w.z);
+                        sv += shift * (basis.w.z + basis.w.x);
+                    }
+                    uint16_t raw = tex->sample_nearest(su, sv);
                     uint16_t shaded = force_uv_checker ? raw : modulate_rgb565(raw, prim.color, item.light_shade);
-                    write_target_pixel(dst, x, y, shaded, alpha);
+                    uint8_t pixel_alpha = alpha;
+                    if (prim.alpha_texture_index >= 0 && prim.alpha_texture_index < static_cast<int>(scene.textures.size())) {
+                        pixel_alpha = static_cast<uint8_t>(static_cast<unsigned>(pixel_alpha) *
+                            scene.textures[static_cast<size_t>(prim.alpha_texture_index)].sample_gray(su, sv) / 255u);
+                    }
+                    write_target_pixel(dst, x, y, shaded, pixel_alpha);
                     u_q16 += du_q16;
                     v_q16 += dv_q16;
                 }
             } else {
                 for (int x = x0; x <= x1; ++x) {
-                    uint16_t raw = tex->sample_nearest(cu, cv);
+                    float su = cu, sv = cv;
+                    if (prim.parallax_strength != 0.0f && prim.height_texture_index >= 0 &&
+                        prim.height_texture_index < static_cast<int>(scene.textures.size())) {
+                        const auto& height = scene.textures[static_cast<size_t>(prim.height_texture_index)];
+                        float h = static_cast<float>(height.sample_gray(su, sv)) / 255.0f - 0.5f;
+                        float shift = clampf(prim.parallax_strength * h / std::max(0.25f, std::fabs(basis.w.y) + 0.25f),
+                                             -prim.parallax_max_offset, prim.parallax_max_offset);
+                        su += shift * (basis.w.x - basis.w.z);
+                        sv += shift * (basis.w.z + basis.w.x);
+                    }
+                    uint16_t raw = tex->sample_nearest(su, sv);
                     uint16_t shaded = force_uv_checker ? raw : modulate_rgb565(raw, prim.color, item.light_shade);
-                    write_target_pixel(dst, x, y, shaded, alpha);
+                    uint8_t pixel_alpha = alpha;
+                    if (prim.alpha_texture_index >= 0 && prim.alpha_texture_index < static_cast<int>(scene.textures.size())) {
+                        pixel_alpha = static_cast<uint8_t>(static_cast<unsigned>(pixel_alpha) *
+                            scene.textures[static_cast<size_t>(prim.alpha_texture_index)].sample_gray(su, sv) / 255u);
+                    }
+                    write_target_pixel(dst, x, y, shaded, pixel_alpha);
                     cu += dudx;
                     cv += dvdx;
                 }
@@ -652,29 +753,208 @@ void ViewerRenderer::draw_bitmask(TargetBuf& dst,
     }
 }
 
+void ViewerRenderer::draw_volume_pair(TargetBuf& dst,
+                                      const ViewerPrimitive& prim,
+                                      const DrawItem&,
+                                      const ViewerImu& imu,
+                                      const OrthoBasis& basis,
+                                      float scale_factor) {
+    if (prim.volume_pair_w <= 0 || prim.volume_pair_h <= 0) return;
+    const float pitch_t = clampf((static_cast<float>(imu.angle_x) - prim.volume_blend_pitch_min) /
+        std::max(1e-3f, prim.volume_blend_pitch_max - prim.volume_blend_pitch_min), 0.0f, 1.0f);
+    const float weights[2] = {1.0f - pitch_t, pitch_t};
+    const float deform = clampf(prim.volume_deform_strength, 0.0f, 1.0f);
+    for (int layer = 0; layer < 8; ++layer) {
+        for (int py = 0; py < dst.size; ++py) {
+            std::array<float, ViewerScene::kFullSize> alpha{};
+            std::array<float, ViewerScene::kFullSize> red{};
+            std::array<float, ViewerScene::kFullSize> green{};
+            std::array<float, ViewerScene::kFullSize> blue{};
+            for (int side = 0; side < 2; ++side) {
+                const auto& bits = prim.volume_pair_bits[static_cast<size_t>(side)];
+                const size_t expected = static_cast<size_t>(prim.volume_pair_w) * prim.volume_pair_h;
+                if (bits.size() < expected || weights[side] <= 0.0f) continue;
+                const auto& n = prim.volume_pair_normals[static_cast<size_t>(side)];
+                const auto& u = prim.volume_pair_u[static_cast<size_t>(side)];
+                const auto& v = prim.volume_pair_v[static_cast<size_t>(side)];
+                const float ux = (1.0f - deform) + deform * (u[0] * basis.u.x + u[1] * basis.u.y + u[2] * basis.u.z);
+                const float uy = deform * -(u[0] * basis.v.x + u[1] * basis.v.y + u[2] * basis.v.z);
+                const float vx = deform * (v[0] * basis.u.x + v[1] * basis.u.y + v[2] * basis.u.z);
+                const float vy = (1.0f - deform) + deform * -(v[0] * basis.v.x + v[1] * basis.v.y + v[2] * basis.v.z);
+                const float det = ux * vy - uy * vx;
+                if (std::fabs(det) < 0.015f) continue;
+                const auto& origin = prim.volume_pair_origins[static_cast<size_t>(side)];
+                const float offset = prim.volume_pair_steps[side] * (layer - 3.5f);
+                const float ox = origin[0] + n[0] * offset;
+                const float oy = origin[1] + n[1] * offset;
+                const float oz = origin[2] + n[2] * offset;
+                float depth = 0.0f, cx = 0.0f, cy = 0.0f;
+                basis.project_float(ox, oy, oz, scale_factor, dst.size * 0.5f, dst.size * 0.5f, cx, cy, depth);
+                const float width = prim.volume_pair_w * prim.volume_pair_scale * scale_factor;
+                const float height = prim.volume_pair_h * prim.volume_pair_scale * scale_factor;
+                const Rgba8 color = prim.volume_pair_colors[static_cast<size_t>(side)];
+                int x0 = std::max(0, static_cast<int>(cx - width * 0.5f - 1));
+                int x1 = std::min(dst.size - 1, static_cast<int>(cx + width * 0.5f + 1));
+                if (dst.circle_spans) { x0 = std::max(x0, dst.circle_spans[py].x0); x1 = std::min(x1, dst.circle_spans[py].x1); }
+                for (int px = x0; px <= x1; ++px) {
+                    float dx = px + 0.5f - cx;
+                    float dy = cy - (py + 0.5f);
+                    float pu = (dx * vy - dy * vx) / det;
+                    float pv = (dy * ux - dx * uy) / det;
+                    if (std::fabs(pu) > width * 0.5f || std::fabs(pv) > height * 0.5f) continue;
+                    int tx = std::clamp(static_cast<int>((pu / width + 0.5f) * prim.volume_pair_w), 0, prim.volume_pair_w - 1);
+                    int ty = std::clamp(static_cast<int>((0.5f - pv / height) * prim.volume_pair_h), 0, prim.volume_pair_h - 1);
+                    size_t texel = static_cast<size_t>(ty) * prim.volume_pair_w + tx;
+                    if (!(bits[texel] & (1u << layer))) continue;
+                    float a = weights[side] * color.a / 255.0f;
+                    alpha[static_cast<size_t>(px)] += a;
+                    red[static_cast<size_t>(px)] += a * color.r;
+                    green[static_cast<size_t>(px)] += a * color.g;
+                    blue[static_cast<size_t>(px)] += a * color.b;
+                }
+            }
+            for (int px = 0; px < dst.size; ++px) {
+                float a = std::min(1.0f, alpha[static_cast<size_t>(px)]);
+                if (a <= 0.0f) continue;
+                float inv = 1.0f / std::max(1e-6f, alpha[static_cast<size_t>(px)]);
+                Rgba8 color{static_cast<uint8_t>(red[static_cast<size_t>(px)] * inv),
+                            static_cast<uint8_t>(green[static_cast<size_t>(px)] * inv),
+                            static_cast<uint8_t>(blue[static_cast<size_t>(px)] * inv),
+                            static_cast<uint8_t>(a * 255.0f)};
+                write_target_pixel(dst, px, py, pack_rgb565(color.r, color.g, color.b), color.a);
+            }
+        }
+    }
+}
+
+void ViewerRenderer::draw_postproc_layer(TargetBuf& dst,
+                                         const ViewerPrimitive& prim,
+                                         const DrawItem& item,
+                                         const ViewerScene& scene,
+                                         const OrthoBasis& basis,
+                                         float scale_factor) {
+    if (item.postproc_verts.size() < 3) return;
+    const int n = static_cast<int>(item.postproc_verts.size());
+    const int layers = std::max(1, prim.postproc_layers);
+    const Texture565* tex = prim.texture_index >= 0 && prim.texture_index < static_cast<int>(scene.textures.size())
+        ? &scene.textures[static_cast<size_t>(prim.texture_index)] : nullptr;
+    std::vector<uint8_t> coverage(static_cast<size_t>(dst.size) * dst.size, 0);
+    std::vector<uint16_t> source(coverage.size(), 0);
+    for (int layer = 0; layer < layers; ++layer) {
+        std::fill(coverage.begin(), coverage.end(), 0);
+        std::fill(source.begin(), source.end(), 0);
+        float zoff = (layer - (layers - 1) * 0.5f) * prim.postproc_spacing * scale_factor;
+        std::vector<ProjVert> verts = item.postproc_verts;
+        for (auto& v : verts) {
+            v.sx += zoff * basis.u.z;
+            v.sy -= zoff * basis.v.z;
+        }
+        int top = 0, bottom = 0;
+        for (int i = 1; i < n; ++i) {
+            if (verts[static_cast<size_t>(i)].sy < verts[static_cast<size_t>(top)].sy) top = i;
+            if (verts[static_cast<size_t>(i)].sy > verts[static_cast<size_t>(bottom)].sy) bottom = i;
+        }
+        int y0 = std::max(0, static_cast<int>(std::ceil(verts[static_cast<size_t>(top)].sy)));
+        int y1 = std::min(dst.size - 1, static_cast<int>(std::floor(verts[static_cast<size_t>(bottom)].sy)));
+        for (int y = y0; y <= y1; ++y) {
+            std::vector<ProjVert> hits;
+            for (int i = 0; i < n; ++i) {
+                const auto& a = verts[static_cast<size_t>(i)];
+                const auto& b = verts[static_cast<size_t>((i + 1) % n)];
+                if ((a.sy <= y && b.sy > y) || (b.sy <= y && a.sy > y)) {
+                    float t = (static_cast<float>(y) - a.sy) / (b.sy - a.sy);
+                    ProjVert h;
+                    h.sx = a.sx + t * (b.sx - a.sx);
+                    h.u = a.u + t * (b.u - a.u);
+                    h.v = a.v + t * (b.v - a.v);
+                    hits.push_back(h);
+                }
+            }
+            if (hits.size() < 2) continue;
+            auto left = hits[0], right = hits[1];
+            if (left.sx > right.sx) std::swap(left, right);
+            int x0 = std::max(0, static_cast<int>(std::ceil(left.sx)));
+            int x1 = std::min(dst.size - 1, static_cast<int>(std::floor(right.sx)));
+            if (dst.circle_spans) { x0 = std::max(x0, dst.circle_spans[y].x0); x1 = std::min(x1, dst.circle_spans[y].x1); }
+            for (int x = x0; x <= x1; ++x) {
+                float t = right.sx > left.sx ? (x - left.sx) / (right.sx - left.sx) : 0.0f;
+                float u = left.u + t * (right.u - left.u), v = left.v + t * (right.v - left.v);
+                float sample_u = u, sample_v = v;
+                uint8_t pixel_alpha = prim.color.a;
+                if (prim.height_texture_index >= 0 && prim.height_texture_index < static_cast<int>(scene.textures.size()) &&
+                    prim.parallax_strength != 0.0f) {
+                    const auto& height = scene.textures[static_cast<size_t>(prim.height_texture_index)];
+                    float h = static_cast<float>(height.sample_gray(u, v)) / 255.0f - 0.5f;
+                    float shift = clampf(prim.parallax_strength * h, -prim.parallax_max_offset, prim.parallax_max_offset);
+                    sample_u += shift;
+                    sample_v += shift;
+                }
+                uint16_t raw = tex ? tex->sample_nearest(sample_u, sample_v)
+                                   : pack_rgb565(prim.color.r, prim.color.g, prim.color.b);
+                uint8_t r, g, b; unpack_rgb565(raw, r, g, b);
+                r = static_cast<uint8_t>(static_cast<unsigned>(r) * prim.color.r / 255u);
+                g = static_cast<uint8_t>(static_cast<unsigned>(g) * prim.color.g / 255u);
+                b = static_cast<uint8_t>(static_cast<unsigned>(b) * prim.color.b / 255u);
+                if (prim.alpha_texture_index >= 0 && prim.alpha_texture_index < static_cast<int>(scene.textures.size())) {
+                    pixel_alpha = static_cast<uint8_t>(static_cast<unsigned>(pixel_alpha) *
+                        scene.textures[static_cast<size_t>(prim.alpha_texture_index)].sample_gray(sample_u, sample_v) / 255u);
+                }
+                source[static_cast<size_t>(y) * dst.size + x] = pack_rgb565(r, g, b);
+                coverage[static_cast<size_t>(y) * dst.size + x] = pixel_alpha;
+            }
+        }
+        for (int y = 0; y < dst.size; ++y) for (int x = 0; x < dst.size; ++x) {
+            size_t index = static_cast<size_t>(y) * dst.size + x;
+            if (!coverage[index]) continue;
+            uint8_t dr, dg, db, sr, sg, sb;
+            unpack_rgb565(dst.color[index], dr, dg, db);
+            unpack_rgb565(source[index], sr, sg, sb);
+            uint16_t blended = prim.postproc_screen
+                ? pack_rgb565(static_cast<uint8_t>(255 - (255 - dr) * (255 - sr) / 255),
+                              static_cast<uint8_t>(255 - (255 - dg) * (255 - sg) / 255),
+                              static_cast<uint8_t>(255 - (255 - db) * (255 - sb) / 255))
+                : source[index];
+            dst.color[index] = blend_rgb565_alpha(dst.color[index], blended, coverage[index]);
+            if (dst.pixel_counter) ++(*dst.pixel_counter);
+        }
+    }
+}
+
 void ViewerRenderer::draw_ellipse(TargetBuf& dst,
                                   const ViewerPrimitive& prim,
                                   const DrawItem& item,
                                   float scale_factor,
                                   bool border_only) {
+    const bool oriented = prim.has_ellipse_axes;
     float rx = std::max(0.5f, prim.rx * scale_factor);
     float ry = std::max(0.5f, prim.ry * scale_factor);
-    int x0 = std::max(0, static_cast<int>(std::floor(item.anchor_sx - rx - 1.0f)));
-    int y0 = std::max(0, static_cast<int>(std::floor(item.anchor_sy - ry - 1.0f)));
-    int x1 = std::min(dst.size - 1, static_cast<int>(std::ceil(item.anchor_sx + rx + 1.0f)));
-    int y1 = std::min(dst.size - 1, static_cast<int>(std::ceil(item.anchor_sy + ry + 1.0f)));
+    float ex = oriented ? std::hypot(item.ellipse_rx_x, item.ellipse_ry_x) : rx;
+    float ey = oriented ? std::hypot(item.ellipse_rx_y, item.ellipse_ry_y) : ry;
+    int x0 = std::max(0, static_cast<int>(std::floor(item.anchor_sx - ex - 1.0f)));
+    int y0 = std::max(0, static_cast<int>(std::floor(item.anchor_sy - ey - 1.0f)));
+    int x1 = std::min(dst.size - 1, static_cast<int>(std::ceil(item.anchor_sx + ex + 1.0f)));
+    int y1 = std::min(dst.size - 1, static_cast<int>(std::ceil(item.anchor_sy + ey + 1.0f)));
 
     uint16_t fill565 = pack_rgb565(prim.color.r, prim.color.g, prim.color.b);
     uint16_t bdr565 = pack_rgb565(prim.border_color.r, prim.border_color.g, prim.border_color.b);
     float inv_rx2 = 1.0f / (rx * rx);
     float inv_ry2 = 1.0f / (ry * ry);
+    float det = item.ellipse_rx_x * item.ellipse_ry_y - item.ellipse_rx_y * item.ellipse_ry_x;
 
     for (int y = y0; y <= y1; ++y) {
         float dy = static_cast<float>(y) - item.anchor_sy;
         float dy2 = dy * dy * inv_ry2;
         for (int x = x0; x <= x1; ++x) {
             float dx = static_cast<float>(x) - item.anchor_sx;
-            float q = dx * dx * inv_rx2 + dy2;
+            float q;
+            if (oriented) {
+                if (std::fabs(det) < 1e-5f) continue;
+                float a = (dx * item.ellipse_ry_y - dy * item.ellipse_ry_x) / det;
+                float b = (dy * item.ellipse_rx_x - dx * item.ellipse_rx_y) / det;
+                q = a * a + b * b;
+            } else {
+                q = dx * dx * inv_rx2 + dy2;
+            }
             if (border_only) {
                 if (q >= 0.88f && q <= 1.08f) {
                     write_target_pixel(dst, x, y, bdr565, 255);
@@ -770,7 +1050,10 @@ void ViewerRenderer::render(ViewerScene& scene,
         if (pr.runtime_culled) ++stats_.culled_primitives;
     }
 
-    if (mode == PipelineMode::Full_466_Native) {
+    const bool force_native = std::any_of(scene.primitives.begin(), scene.primitives.end(), [](const auto& p) {
+        return p.type == PrimitiveType::VolumePair || p.type == PrimitiveType::PostProcLayer;
+    });
+    if (mode == PipelineMode::Full_466_Native || force_native) {
         TargetBuf buf466{
             kFullSize, fb466_.data(), overdraw466_.data(), detail_mask466_.data(),
             circle_spans_.data(), &stats_.phase2_detail_pixels, false
@@ -781,12 +1064,14 @@ void ViewerRenderer::render(ViewerScene& scene,
             if (it.culled) continue;
             const auto& pr = scene.primitives[static_cast<size_t>(it.prim_index)];
             if (pr.type == PrimitiveType::ConvexPoly) {
-                rasterize_convex_poly(buf466, pr, it, scene, use_fixed_point, force_checker);
+                rasterize_convex_poly(buf466, pr, it, scene, basis, use_fixed_point, force_checker);
                 if (pr.draw_border) {
                     draw_poly_border(buf466, it, pack_rgb565(pr.border_color.r, pr.border_color.g, pr.border_color.b));
                 }
-            } else if (pr.type == PrimitiveType::Bitmask1Bit) {
-                draw_bitmask(buf466, pr, it, scale466, false);
+            } else if (pr.type == PrimitiveType::VolumePair) {
+                draw_volume_pair(buf466, pr, it, imu, basis, scale466);
+            } else if (pr.type == PrimitiveType::PostProcLayer) {
+                draw_postproc_layer(buf466, pr, it, scene, basis, scale466);
             } else {
                 draw_ellipse(buf466, pr, it, scale466, false);
                 if (pr.draw_border) draw_ellipse(buf466, pr, it, scale466, true);
@@ -807,7 +1092,7 @@ void ViewerRenderer::render(ViewerScene& scene,
             if (it.culled) continue;
             const auto& pr = scene.primitives[static_cast<size_t>(it.prim_index)];
             if (pr.type == PrimitiveType::ConvexPoly) {
-                rasterize_convex_poly(buf116, pr, it, scene, use_fixed_point, force_checker);
+                rasterize_convex_poly(buf116, pr, it, scene, basis, use_fixed_point, force_checker);
             } else if (pr.type == PrimitiveType::Bitmask1Bit) {
                 draw_bitmask(buf116, pr, it, scale116, false);
             } else {
@@ -829,7 +1114,7 @@ void ViewerRenderer::render(ViewerScene& scene,
                 const auto& pr = scene.primitives[static_cast<size_t>(it.prim_index)];
                 if (pr.type == PrimitiveType::ConvexPoly) {
                     if (pr.detail_pass && (pr.texture_index >= 0 || force_checker)) {
-                        rasterize_convex_poly(buf466, pr, it, scene, use_fixed_point, force_checker);
+                        rasterize_convex_poly(buf466, pr, it, scene, basis, use_fixed_point, force_checker);
                     }
                     if (pr.draw_border) {
                         draw_poly_border(buf466, it, pack_rgb565(pr.border_color.r, pr.border_color.g, pr.border_color.b));

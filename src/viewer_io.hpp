@@ -7,7 +7,8 @@
 namespace pollux {
 
 Texture565 make_procedural_texture(const std::string& id, const std::string& kind, int size = 32);
-bool load_texture_file(const std::string& id, const std::string& filepath, Texture565& out_tex, std::string& out_error);
+bool load_texture_file(const std::string& id, const std::string& filepath, Texture565& out_tex, std::string& out_error,
+                       bool grayscale = false);
 
 void generate_procedural_bitmask(const std::string& kind, int& out_w, int& out_h, std::vector<uint8_t>& out_planes);
 

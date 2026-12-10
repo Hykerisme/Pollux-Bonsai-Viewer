@@ -200,7 +200,7 @@ Texture565 make_procedural_texture(const std::string& id, const std::string& kin
     return tex;
 }
 
-bool load_texture_file(const std::string& id, const std::string& filepath, Texture565& out_tex, std::string& out_error) {
+bool load_texture_file(const std::string& id, const std::string& filepath, Texture565& out_tex, std::string& out_error, bool grayscale) {
     std::filesystem::path fp = utf8_to_path(filepath);
     std::ifstream ifs(fp, std::ios::binary);
     if (!ifs) {
@@ -250,7 +250,9 @@ bool load_texture_file(const std::string& id, const std::string& filepath, Textu
         out_tex.id = id;
         out_tex.w = w;
         out_tex.h = h;
-        out_tex.pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+        out_tex.grayscale = grayscale;
+        if (grayscale) out_tex.gray_pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+        else out_tex.pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
         out_tex.source_info = "bmp:" + path_to_utf8(fp.filename());
         for (int y = 0; y < h; ++y) {
             int src_y = top_down ? y : (h - 1 - y);
@@ -259,8 +261,9 @@ bool load_texture_file(const std::string& id, const std::string& filepath, Textu
                 uint8_t b = row[x * 3 + 0];
                 uint8_t g = row[x * 3 + 1];
                 uint8_t r = row[x * 3 + 2];
-                out_tex.pixels[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
-                    pack_rgb565(r, g, b);
+                size_t index = static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x);
+                if (grayscale) out_tex.gray_pixels[index] = static_cast<uint8_t>((r * 77 + g * 150 + b * 29) >> 8);
+                else out_tex.pixels[index] = pack_rgb565(r, g, b);
             }
         }
         return true;
@@ -445,11 +448,15 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
             sc.bg_b = clamp_u8_int(root["background"][2].as<int>(24));
         }
         sc.world_scale = root["world_scale"].as<float>(1.0f);
-        if (root["camera"]) {
-            const auto& cam = root["camera"];
+        const YAML::Node& const_root = root;
+        YAML::Node camera_node = const_root["camera"];
+        if (camera_node.IsDefined() && !camera_node.IsNull()) {
+            YAML::Node cam = camera_node;
             sc.default_pitch = cam["default_pitch"].as<double>(28.0);
             sc.default_yaw = cam["default_yaw"].as<double>(45.0);
+            sc.parallax_max_offset = cam["parallax_max_offset"].as<float>(0.04f);
         }
+        sc.postproc_alpha = root["postproc_alpha"].as<float>(1.0f);
 
         std::filesystem::path yaml_dir = yaml_path.parent_path();
 
@@ -460,9 +467,11 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
                 if (tn["file"]) {
                     std::string rel = tn["file"].as<std::string>();
                     std::filesystem::path full_p = yaml_dir.empty() ? utf8_to_path(rel) : (yaml_dir / utf8_to_path(rel));
+                    std::string channel = to_lower_ascii(tn["channel"].as<std::string>("color"));
+                    bool gray = channel == "alpha" || channel == "height";
                     Texture565 tex;
                     std::string tex_err;
-                    if (load_texture_file(tid, path_to_utf8(full_p), tex, tex_err)) {
+                    if (load_texture_file(tid, path_to_utf8(full_p), tex, tex_err, gray)) {
                         sc.textures.push_back(std::move(tex));
                     } else {
                         // Fallback to checker texture if external file missing
@@ -477,7 +486,6 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
                 }
             }
         }
-
         int auto_id = 1;
         if (root["primitives"] && root["primitives"].IsSequence()) {
             for (const auto& pn : root["primitives"]) {
@@ -489,7 +497,58 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
                 p.detail_pass = pn["detail_pass"].as<bool>(false);
                 p.z_bias = pn["z_bias"].as<float>(0.0f);
 
-                if (tstr == "bitmask_1bit" || tstr == "bitmask" || tstr == "1bit") {
+                p.render_order = pn["render_order"].as<int>(-1);
+                if (tstr == "postproc_layer") {
+                    p.type = PrimitiveType::PostProcLayer;
+                    p.render_order = pn["render_order"].as<int>(255);
+                    p.use_lighting = false;
+                    p.postproc_layers = pn["layers"].as<int>(1);
+                    p.postproc_spacing = pn["spacing"].as<float>(0.0f);
+                    p.postproc_deform_strength = pn["deform_strength"].as<float>(1.0f);
+                    p.postproc_screen = pn["blend"].as<std::string>("screen") == "screen";
+                    p.texture_id = pn["texture"].as<std::string>("");
+                    p.alpha_texture_id = pn["alpha_texture"].as<std::string>("");
+                    p.height_texture_id = pn["height_texture"].as<std::string>("");
+                    p.parallax_strength = pn["parallax_strength"].as<float>(0.0f);
+                    p.parallax_max_offset = pn["parallax_max_offset"].as<float>(0.04f);
+                    parse_rgba(pn["color"], p.color);
+                    if (pn["vertices"] && pn["vertices"].IsSequence()) {
+                        for (const auto& vn : pn["vertices"]) {
+                            PolyVertex v;
+                            parse_scalar_expr(vn, "x", "x_expr", v.x, 0.0f);
+                            parse_scalar_expr(vn, "y", "y_expr", v.y, 0.0f);
+                            parse_scalar_expr(vn, "z", "z_expr", v.z, 0.0f);
+                            v.u = vn["u"].as<float>(0.0f);
+                            v.v = vn["v"].as<float>(0.0f);
+                            p.vertices.push_back(std::move(v));
+                        }
+                    }
+                } else if (tstr == "volume_pair") {
+                    p.type = PrimitiveType::VolumePair;
+                    parse_scalar_expr(pn, "x", "x_expr", p.pos_x, 0.0f);
+                    parse_scalar_expr(pn, "y", "y_expr", p.pos_y, 0.0f);
+                    parse_scalar_expr(pn, "z", "z_expr", p.pos_z, 0.0f);
+                    p.volume_pair_w = pn["w"].as<int>(0);
+                    p.volume_pair_h = pn["h"].as<int>(0);
+                    p.volume_pair_scale = pn["scale"].as<float>(1.0f);
+                    p.volume_blend_pitch_min = pn["blend_pitch"][0].as<float>(10.0f);
+                    p.volume_blend_pitch_max = pn["blend_pitch"][1].as<float>(60.0f);
+                    p.volume_deform_strength = pn["deform_strength"].as<float>(1.0f);
+                    if (pn["slices"] && pn["slices"].IsSequence() && pn["slices"].size() >= 2) {
+                        for (int side = 0; side < 2; ++side) {
+                            YAML::Node sn = pn["slices"][side];
+                            decode_hex_bytes(sn["bitplanes_hex"].as<std::string>(""), p.volume_pair_bits[side]);
+                            parse_rgba(sn["color"], p.volume_pair_colors[side]);
+                            p.volume_pair_steps[side] = sn["step"].as<float>(0.0f);
+                            for (int c = 0; c < 3; ++c) {
+                                p.volume_pair_origins[side][c] = sn["origin"][c].as<float>(0.0f);
+                                p.volume_pair_normals[side][c] = sn["normal"][c].as<float>(0.0f);
+                                p.volume_pair_u[side][c] = sn["axis_u"][c].as<float>(0.0f);
+                                p.volume_pair_v[side][c] = sn["axis_v"][c].as<float>(0.0f);
+                            }
+                        }
+                    }
+                } else if (tstr == "bitmask_1bit" || tstr == "bitmask" || tstr == "1bit") {
                     p.type = PrimitiveType::Bitmask1Bit;
                     parse_scalar_expr(pn, "x", "x_expr", p.pos_x, 0.0f);
                     parse_scalar_expr(pn, "y", "y_expr", p.pos_y, 0.0f);
@@ -545,17 +604,34 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
                     parse_scalar_expr(pn, "z", "z_expr", p.pos_z, 0.0f);
                     p.rx = pn["rx"].as<float>(24.0f);
                     p.ry = pn["ry"].as<float>(16.0f);
+                    if (pn["ellipse_axes"] && pn["ellipse_axes"].IsSequence() && pn["ellipse_axes"].size() >= 3) {
+                        p.has_ellipse_axes = true;
+                        for (int axis = 0; axis < 3; ++axis) {
+                            for (int c = 0; c < 3; ++c) p.ellipse_axes[axis][c] = pn["ellipse_axes"][axis][c].as<float>(0.0f);
+                        }
+                    }
                     parse_rgba(pn["color"], p.color);
                     p.draw_border = pn["draw_border"].as<bool>(false);
                     parse_rgba(pn["border_color"], p.border_color);
                 } else {
                     p.type = PrimitiveType::ConvexPoly;
                     p.backface_cull = pn["backface_cull"].as<bool>(true);
+                    p.pixel_cull = pn["pixel_cull"].as<bool>(true);
+                    std::string cull_mode = to_lower_ascii(pn["cull"].as<std::string>("default"));
+                    if (cull_mode == "none") p.backface_cull = false;
+                    else if (cull_mode == "backface") p.backface_cull = true;
                     p.use_lighting = pn["use_lighting"].as<bool>(true);
+                    p.alpha_texture_id = pn["alpha_texture"].as<std::string>("");
+                    p.height_texture_id = pn["height_texture"].as<std::string>("");
+                    p.parallax_strength = pn["parallax_strength"].as<float>(0.0f);
                     parse_rgba(pn["color"], p.color);
                     p.texture_id = pn["texture"].as<std::string>("");
+                    p.alpha_texture_id = pn["alpha_texture"].as<std::string>("");
+                    p.height_texture_id = pn["height_texture"].as<std::string>("");
+                    p.parallax_strength = pn["parallax_strength"].as<float>(0.0f);
+                    p.parallax_max_offset = pn["parallax_max_offset"].as<float>(0.04f);
                     if (pn["uv_transform"]) {
-                        const auto& uv = pn["uv_transform"];
+                        YAML::Node uv = pn["uv_transform"];
                         p.uv_scale_u = uv["scale_u"].as<float>(1.0f);
                         p.uv_scale_v = uv["scale_v"].as<float>(1.0f);
                         p.uv_offset_u = uv["offset_u"].as<float>(0.0f);
@@ -591,7 +667,7 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
         sc.resolve_textures();
 
         if (root["view_table"] && root["view_table"].IsMap()) {
-            const auto& vtn = root["view_table"];
+            YAML::Node vtn = root["view_table"];
             ViewTable vt;
             if (vtn["pitch_range"] && vtn["pitch_range"].IsSequence() && vtn["pitch_range"].size() >= 2) {
                 vt.pitch_min = vtn["pitch_range"][0].as<float>(10.0f);

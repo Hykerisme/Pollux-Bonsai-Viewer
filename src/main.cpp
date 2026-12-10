@@ -892,8 +892,107 @@ int run_self_test() {
         return 1;
     }
 
-    log_line("[OK] 1-bit Anim (" + std::to_string(anim_bit_0) + "->" + std::to_string(anim_bit_1) +
-             ") and MultiView (" + std::to_string(mv_bit_low) + "->" + std::to_string(mv_bit_high) + ") verified");
+    ViewerScene layer_scene;
+    layer_scene.world_scale = 2.0f;
+    ViewerPrimitive volume;
+    volume.id = 1;
+    volume.name = "VolumePair SelfTest";
+    volume.type = PrimitiveType::VolumePair;
+    volume.visible = true;
+    volume.pos_x.set(0.0f); volume.pos_y.set(0.0f); volume.pos_z.set(0.0f);
+    volume.volume_pair_w = 4; volume.volume_pair_h = 4; volume.volume_pair_scale = 20.0f;
+    volume.volume_blend_pitch_min = 0.0f; volume.volume_blend_pitch_max = 70.0f;
+    volume.volume_pair_bits[0] = {0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00,
+                                  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    volume.volume_pair_bits[1] = {0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00,
+                                  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    volume.volume_pair_colors = {Rgba8{255, 20, 20, 180}, Rgba8{20, 20, 255, 180}};
+    volume.volume_pair_origins = {std::array<float,3>{0,0,0}, std::array<float,3>{0,0,0}};
+    volume.volume_pair_normals = {std::array<float,3>{0,0,1}, std::array<float,3>{0,1,0}};
+    volume.volume_pair_u = {std::array<float,3>{1,0,0}, std::array<float,3>{1,0,0}};
+    volume.volume_pair_v = {std::array<float,3>{0,1,0}, std::array<float,3>{0,0,1}};
+    volume.volume_pair_steps = {8.0f, 8.0f};
+    layer_scene.primitives.push_back(volume);
+
+    ViewerPrimitive post;
+    post.id = 2; post.name = "PostProc SelfTest"; post.type = PrimitiveType::PostProcLayer;
+    post.render_order = 255; post.postproc_layers = 2; post.postproc_spacing = 4.0f;
+    post.color = {80, 120, 255, 160}; post.use_lighting = false;
+    for (const auto& v : std::array<std::array<float,5>,4>{{{{-32,-30,-16,0,0}},{{20,-30,-16,1,0}},{{28,-30,24,1,1}},{{-12,-30,12,0,1}}}}) {
+        PolyVertex pv; pv.x.set(v[0]); pv.y.set(v[1]); pv.z.set(v[2]); pv.u=v[3]; pv.v=v[4]; post.vertices.push_back(pv);
+    }
+    layer_scene.primitives.push_back(post);
+
+    ViewerImu layer_imu; layer_imu.yaw_auto_center = false; layer_imu.reset(0.0, 45.0);
+    ViewerRenderer layer_renderer;
+    int covered_pixels[3] = {};
+    std::array<std::vector<uint16_t>, 3> layer_frames;
+    const double pitches[3] = {0.0, 35.0, 70.0};
+    for (int i = 0; i < 3; ++i) {
+        layer_imu.reset(pitches[i], 45.0);
+        layer_renderer.render(layer_scene, layer_imu, 0.0, PipelineMode::Hybrid_116_Plus_Detail, DebugOverlay::None, false, -1, false);
+        if (layer_renderer.stats().phase1_pixels <= 0 || layer_renderer.stats().phase2_detail_pixels != 0) {
+            log_line("[FAIL] New layer native fallback did not render.");
+            return 1;
+        }
+        covered_pixels[i] = layer_renderer.stats().phase1_pixels;
+        const uint16_t* framebuffer = layer_renderer.rgb565_466();
+        layer_frames[static_cast<size_t>(i)].assign(framebuffer, framebuffer +
+            ViewerRenderer::kFullSize * ViewerRenderer::kFullSize);
+    }
+    auto frame_diff = [&](size_t a, size_t b) {
+        int diff = 0;
+        for (size_t i = 0; i < layer_frames[a].size(); ++i) {
+            if (layer_frames[a][i] != layer_frames[b][i]) ++diff;
+        }
+        return diff;
+    };
+    if (covered_pixels[0] == covered_pixels[1] && covered_pixels[1] == covered_pixels[2] &&
+        frame_diff(0, 1) == 0 && frame_diff(1, 2) == 0) {
+        log_line("[FAIL] Volume pair pitch blending did not affect rendered pixels.");
+        return 1;
+    }
+    ViewerScene post_only_scene = layer_scene;
+    post_only_scene.primitives.erase(post_only_scene.primitives.begin());
+    ViewerRenderer post_only_renderer;
+    post_only_renderer.render(post_only_scene, layer_imu, 0.0, PipelineMode::Full_466_Native,
+                              DebugOverlay::None, false, -1, false);
+    std::vector<uint16_t> post_frame(post_only_renderer.rgb565_466(), post_only_renderer.rgb565_466() +
+        ViewerRenderer::kFullSize * ViewerRenderer::kFullSize);
+    ViewerScene blank_scene = post_only_scene;
+    blank_scene.primitives.clear();
+    ViewerRenderer blank_renderer;
+    blank_renderer.render(blank_scene, layer_imu, 0.0, PipelineMode::Full_466_Native,
+                          DebugOverlay::None, false, -1, false);
+    int post_diff = 0;
+    for (size_t i = 0; i < post_frame.size(); ++i) {
+        if (post_frame[i] != blank_renderer.rgb565_466()[i]) ++post_diff;
+    }
+    if (post_diff <= 0) {
+        log_line("[FAIL] PostProcLayer did not alter covered framebuffer pixels.");
+        return 1;
+    }
+    ViewerImu deform_imu;
+    deform_imu.yaw_auto_center = false;
+    deform_imu.reset(60.0, 45.0);
+    post_only_scene.primitives[0].postproc_deform_strength = 0.0f;
+    post_only_renderer.render(post_only_scene, deform_imu, 0.0, PipelineMode::Full_466_Native,
+                              DebugOverlay::None, false, -1, false);
+    std::vector<uint16_t> screen_aligned_frame(post_only_renderer.rgb565_466(), post_only_renderer.rgb565_466() +
+        ViewerRenderer::kFullSize * ViewerRenderer::kFullSize);
+    post_only_scene.primitives[0].postproc_deform_strength = 1.0f;
+    post_only_renderer.render(post_only_scene, deform_imu, 0.0, PipelineMode::Full_466_Native,
+                              DebugOverlay::None, false, -1, false);
+    int deform_diff = 0;
+    for (size_t i = 0; i < screen_aligned_frame.size(); ++i) {
+        if (screen_aligned_frame[i] != post_only_renderer.rgb565_466()[i]) ++deform_diff;
+    }
+    if (deform_diff <= 0) {
+        log_line("[FAIL] PostProcLayer IMU deformation strength did not alter the framebuffer.");
+        return 1;
+    }
+    log_line("[OK] VolumePair pitch blend and PostProcLayer Screen/IMU deformation affect rendered pixels");
+
     log_line("[PASS] All self-test checks succeeded.");
     return 0;
 }
@@ -913,11 +1012,13 @@ int run_check_scene(const std::string& path) {
         return 1;
     }
 
-    int cnt_poly = 0, cnt_bitmask = 0, cnt_ellipse = 0;
+    int cnt_poly = 0, cnt_bitmask = 0, cnt_ellipse = 0, cnt_volume_pair = 0, cnt_postproc = 0;
     for (const auto& p : sc.primitives) {
         if (p.type == PrimitiveType::ConvexPoly) ++cnt_poly;
         else if (p.type == PrimitiveType::Bitmask1Bit) ++cnt_bitmask;
         else if (p.type == PrimitiveType::Ellipse) ++cnt_ellipse;
+        else if (p.type == PrimitiveType::VolumePair) ++cnt_volume_pair;
+        else if (p.type == PrimitiveType::PostProcLayer) ++cnt_postproc;
     }
 
     int missing_textures = 0;
@@ -992,13 +1093,21 @@ int run_check_scene(const std::string& path) {
     log_line("[INFO] Primitives: total=" + std::to_string(sc.primitives.size()) +
              " (convex_poly=" + std::to_string(cnt_poly) +
              ", bitmask_1bit=" + std::to_string(cnt_bitmask) +
-             ", ellipse=" + std::to_string(cnt_ellipse) + ")");
+             ", ellipse=" + std::to_string(cnt_ellipse) +
+             ", volume_pair=" + std::to_string(cnt_volume_pair) +
+             ", postproc_layer=" + std::to_string(cnt_postproc) + ")");
     log_line("[INFO] Textures: total=" + std::to_string(sc.textures.size()) +
              ", missing=" + std::to_string(missing_textures));
 
     bool cmp_ok = compare_table_vs_runtime(sc.default_pitch, sc.default_yaw, "Default") &&
                   compare_table_vs_runtime(sc.default_pitch, sc.default_yaw - 25.0, "Yaw-25") &&
                   compare_table_vs_runtime(sc.default_pitch, sc.default_yaw + 25.0, "Yaw+25");
+
+    const bool has_new_layers = cnt_volume_pair > 0 || cnt_postproc > 0;
+    if (has_new_layers && (st_def.phase1_pixels <= 0 || st_def.phase2_detail_pixels != 0)) {
+        log_line("[FAIL] New volume/post-process layers did not use the native composite path.");
+        return 1;
+    }
 
     if (missing_textures > 0 || st_def.phase1_pixels <= 0 || !cmp_ok) {
         log_line("[FAIL] Scene check failed.");

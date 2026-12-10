@@ -36,7 +36,9 @@ cmake --build build -j
 ./build/pollux_bonsai_viewer.exe
 ```
 
-运行无头自动化自检（校验 `scenes/demo_hybrid_bonsai.yaml` 加载、Q14 定点投影精度、三种管线模式、背面剔除、1-bit 多模式切换与 Phase 2 像素比例，日志输出至 `build/self_test_log.txt`）：
+CMake 会将 SDL、yaml-cpp 和 MinGW C++ runtime DLL 复制到 `build/`，可直接从该目录运行。
+
+运行无头自动化自检（校验旧 demo 加载与三种管线、投影精度和 1-bit 模式，并验证 VolumePair pitch 混合与 PostProcLayer Screen/IMU 形变实际改变 framebuffer；日志输出至 `build/self_test_log.txt`）：
 
 ```bash
 ./build/pollux_bonsai_viewer.exe --self-test
