@@ -972,6 +972,27 @@ int run_self_test() {
         log_line("[FAIL] PostProcLayer did not alter covered framebuffer pixels.");
         return 1;
     }
+    const PostProcBlend blend_modes[] = {PostProcBlend::Screen, PostProcBlend::Alpha,
+                                          PostProcBlend::Add, PostProcBlend::Multiply};
+    std::array<std::vector<uint16_t>, 4> blend_frames;
+    for (size_t mode = 0; mode < std::size(blend_modes); ++mode) {
+        ViewerScene blend_scene = post_only_scene;
+        blend_scene.primitives[0].postproc_blend = blend_modes[mode];
+        ViewerRenderer blend_renderer;
+        blend_renderer.render(blend_scene, layer_imu, 0.0, PipelineMode::Full_466_Native,
+                              DebugOverlay::None, false, -1, false);
+        const uint16_t* pixels = blend_renderer.rgb565_466();
+        blend_frames[mode].assign(pixels, pixels + ViewerRenderer::kFullSize * ViewerRenderer::kFullSize);
+    }
+    int distinct_blends = 0;
+    for (size_t i = 1; i < blend_frames.size(); ++i) {
+        if (std::equal(blend_frames[0].begin(), blend_frames[0].end(), blend_frames[i].begin()) == false) ++distinct_blends;
+    }
+    if (distinct_blends < 3) {
+        log_line("[FAIL] PostProc blend modes do not produce distinct compositing results.");
+        return 1;
+    }
+
     ViewerImu deform_imu;
     deform_imu.yaw_auto_center = false;
     deform_imu.reset(60.0, 45.0);
@@ -991,7 +1012,7 @@ int run_self_test() {
         log_line("[FAIL] PostProcLayer IMU deformation strength did not alter the framebuffer.");
         return 1;
     }
-    log_line("[OK] VolumePair pitch blend and PostProcLayer Screen/IMU deformation affect rendered pixels");
+    log_line("[OK] VolumePair pitch blend and PostProc blend modes/IMU deformation affect rendered pixels");
 
     log_line("[PASS] All self-test checks succeeded.");
     return 0;

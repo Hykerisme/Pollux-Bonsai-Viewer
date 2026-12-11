@@ -909,11 +909,26 @@ void ViewerRenderer::draw_postproc_layer(TargetBuf& dst,
             uint8_t dr, dg, db, sr, sg, sb;
             unpack_rgb565(dst.color[index], dr, dg, db);
             unpack_rgb565(source[index], sr, sg, sb);
-            uint16_t blended = prim.postproc_screen
-                ? pack_rgb565(static_cast<uint8_t>(255 - (255 - dr) * (255 - sr) / 255),
-                              static_cast<uint8_t>(255 - (255 - dg) * (255 - sg) / 255),
-                              static_cast<uint8_t>(255 - (255 - db) * (255 - sb) / 255))
-                : source[index];
+            uint16_t blended = source[index];
+            switch (prim.postproc_blend) {
+                case PostProcBlend::Screen:
+                    blended = pack_rgb565(static_cast<uint8_t>(255 - (255 - dr) * (255 - sr) / 255),
+                                          static_cast<uint8_t>(255 - (255 - dg) * (255 - sg) / 255),
+                                          static_cast<uint8_t>(255 - (255 - db) * (255 - sb) / 255));
+                    break;
+                case PostProcBlend::Add:
+                    blended = pack_rgb565(static_cast<uint8_t>(std::min(255, dr + sr)),
+                                          static_cast<uint8_t>(std::min(255, dg + sg)),
+                                          static_cast<uint8_t>(std::min(255, db + sb)));
+                    break;
+                case PostProcBlend::Multiply:
+                    blended = pack_rgb565(static_cast<uint8_t>(dr * sr / 255),
+                                          static_cast<uint8_t>(dg * sg / 255),
+                                          static_cast<uint8_t>(db * sb / 255));
+                    break;
+                case PostProcBlend::Alpha:
+                    break;
+            }
             dst.color[index] = blend_rgb565_alpha(dst.color[index], blended, coverage[index]);
             if (dst.pixel_counter) ++(*dst.pixel_counter);
         }
@@ -1014,7 +1029,7 @@ void ViewerRenderer::render(ViewerScene& scene,
     for (const auto& it : items_466) {
         auto& pr = scene.primitives[static_cast<size_t>(it.prim_index)];
         pr.runtime_table_culled = false;
-        pr.runtime_culled = it.culled;
+        pr.runtime_culled = pr.type == PrimitiveType::PostProcLayer && pr.visible ? false : it.culled;
         pr.runtime_depth = it.depth;
         pr.runtime_active_bit = it.active_bit;
         if (it.culled) {

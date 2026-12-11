@@ -505,7 +505,11 @@ bool load_viewer_scene_yaml(const std::string& path, ViewerScene& out_scene, std
                     p.postproc_layers = pn["layers"].as<int>(1);
                     p.postproc_spacing = pn["spacing"].as<float>(0.0f);
                     p.postproc_deform_strength = pn["deform_strength"].as<float>(1.0f);
-                    p.postproc_screen = pn["blend"].as<std::string>("screen") == "screen";
+                    const std::string blend = to_lower_ascii(pn["blend"].as<std::string>("screen"));
+                    if (blend == "alpha") p.postproc_blend = PostProcBlend::Alpha;
+                    else if (blend == "add") p.postproc_blend = PostProcBlend::Add;
+                    else if (blend == "multiply") p.postproc_blend = PostProcBlend::Multiply;
+                    else p.postproc_blend = PostProcBlend::Screen;
                     p.texture_id = pn["texture"].as<std::string>("");
                     p.alpha_texture_id = pn["alpha_texture"].as<std::string>("");
                     p.height_texture_id = pn["height_texture"].as<std::string>("");

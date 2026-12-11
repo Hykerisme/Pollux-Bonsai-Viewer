@@ -96,6 +96,13 @@ enum class BitmaskMode {
     Volume
 };
 
+enum class PostProcBlend {
+    Screen,
+    Alpha,
+    Add,
+    Multiply
+};
+
 inline const char* bitmask_mode_label(BitmaskMode m) {
     switch (m) {
         case BitmaskMode::Anim: return "Anim";
@@ -237,7 +244,7 @@ struct ViewerPrimitive {
     int postproc_layers = 1;
     float postproc_spacing = 0.0f;
     float postproc_deform_strength = 1.0f;
-    bool postproc_screen = true;
+    PostProcBlend postproc_blend = PostProcBlend::Screen;
 
     // --- Runtime read-only telemetry (updated per frame by renderer) ---
     bool runtime_culled = false;
